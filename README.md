@@ -2,7 +2,7 @@
 
 A self-built lab that mirrors the day-to-day duties of a municipal network administrator: firewall and network segmentation, Active Directory, DNS/DHCP, VPN, monitoring, vulnerability scanning, VoIP, and disaster recovery. Built on a single Windows 11 PC with VMware Workstation Pro.
 
-> Status: **Phase 1 in progress**: firewall installed and online.
+> Status: **Phase 1 in progress**: pfSense setup wizard complete; admin workstation online.
 
 ## Lab goals
 
@@ -97,6 +97,42 @@ flowchart TB
 
 ![CL01 ipconfig](images/13-cl01-renamed-ipconfig.png)
 
+## Phase 1: pfSense setup wizard
+
+pfSense only serves its web configurator from the LAN side by default, so the wizard was run from CL01's browser at `https://10.10.10.1`. Edge warned that the connection wasn't private because pfSense uses a **self-signed certificate** (one the firewall generated itself, not a trusted public authority). That warning is expected on an isolated lab network when you know you're talking to your own device; it would not be safe to click past on a random website.
+
+### 1. General Information
+- Signed in with the factory default (`admin` / `pfsense`) and changed the password immediately. Default credentials are public knowledge, so leaving them in place would let anyone who reached this page take over the firewall.
+- Hostname `fw01`, domain `corp.test`.
+- Primary DNS: `1.1.1.1` (Cloudflare). Secondary: `9.9.9.9` (Quad9, which also blocks domains known to be malicious).
+- Unchecked **Override DNS** so VMware's WAN DHCP server cannot replace those choices with its own.
+
+![General Information](images/14-pfsense-general-info.png)
+
+By default, pfSense's DNS Resolver does not forward client lookups to those two servers. It resolves them **recursively**, starting at the internet's root DNS servers. The servers entered here mainly handle pfSense's own lookups.
+
+### 2. Time and WAN
+- Left the time server at the default, `2.pfsense.pool.ntp.org`, a public pool of Network Time Protocol (NTP) servers, and set the timezone to `America/Chicago`. Accurate time keeps logs in order, and Kerberos (the protocol Active Directory uses to authenticate) rejects sign-ins when clocks differ by more than five minutes.
+
+![Time Server Information](images/15-pfsense-time-server.png)
+
+- Left WAN as DHCP, since VMware hands out that address.
+- Unchecked **Block RFC1918 Private Networks**. Request for Comments (RFC) 1918 reserves private ranges like `192.168.x.x` and `10.x.x.x`. This WAN sits on VMware's private `192.168.145.0/24` network, so the block would drop traffic from the lab's own upstream path.
+- Unchecked **Block bogon networks**. Bogons are address ranges that should not appear on the public internet. Behind several layers of NAT, this block can cause confusing drops.
+
+![WAN RFC1918 and bogon blocks unchecked](images/16-pfsense-wan-blocks.png)
+
+- Left the LAN at `10.10.10.1/24`. Changing it mid-wizard would have cut off CL01.
+
+### 3. Dashboard
+The wizard completed, and the browser tab now shows `fw01.corp.test`.
+
+![Wizard completed](images/17-pfsense-wizard-complete.png)
+
+The dashboard confirms the settings took effect: name `fw01.corp.test`, signed in as `admin@10.10.10.100` (CL01's DHCP address), version 2.9.2-RELEASE (already the latest), and both interfaces up — WAN `192.168.145.138` and LAN `10.10.10.1`. The DNS server list starts with `127.0.0.1` and `::1` (localhost, IPv4 and IPv6), meaning pfSense queries its own DNS Resolver first, then falls back to `1.1.1.1` and `9.9.9.9`.
+
+![pfSense dashboard](images/18-pfsense-dashboard.png)
+
 ## Key concepts so far
 - **Segmentation:** separate zones limit how far a problem (like an infected laptop) can spread. The firewall decides what crosses between them.
 - **WAN vs. LAN:** WAN is the untrusted outside; LANs are internal zones.
@@ -107,10 +143,17 @@ flowchart TB
 - **Local vs. Microsoft vs. domain accounts:** businesses manage logins centrally through Active Directory instead of personal Microsoft accounts.
 - **Enterprise DNS:** the domain's DNS server answers internal names itself, forwards public names to outside resolvers, and holds SRV (service) records that let computers find the domain controller.
 - **Least privilege and UAC:** even an admin account runs programs with standard rights until it is explicitly elevated.
+- **Self-signed certificates:** a certificate the device generates itself. Browsers warn because no public authority vouches for it. That is fine when you know you are on your own isolated lab device, and not fine on a random website.
+- **Default-credential hardening:** factory logins are public knowledge, so changing them is the first hardening step.
+- **Recursive vs. forwarding DNS:** a recursive resolver starts at the root servers and follows the chain itself; a forwarding resolver hands the query to another DNS server (like `1.1.1.1`) and caches the answer.
+- **NTP:** Network Time Protocol keeps clocks in sync. Logs depend on it, and Kerberos fails if clocks drift more than five minutes.
+- **RFC1918 and bogons:** RFC 1918 reserves private address space. Bogons are ranges that should not appear on the public internet. Both WAN blocks are meant for a firewall that faces the real internet; they can break a lab WAN that sits on a private network behind NAT.
 
 ## Next steps
 - [x] Windows 11 admin workstation (CL01) on the Admin LAN
-- [ ] pfSense web setup, remaining interfaces, firewall rules
+- [x] pfSense web setup wizard
+- [ ] Assign the remaining four VLAN interfaces and DHCP
+- [ ] Firewall rules
 - [ ] Windows Server 2022 domain controller: AD DS, DNS, DHCP, Group Policy
 - [ ] Join CL01 to the domain
 - [ ] Phase 2: WireGuard VPN, DMZ web server, Suricata IDS, Wazuh SIEM, Greenbone vulnerability scans
