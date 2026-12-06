@@ -73,14 +73,43 @@ flowchart TB
 
 ![WAN ping test](images/08-wan-ping.png)
 
+## Phase 1: Admin workstation (CL01)
+
+### 1. Build the VM
+- Windows 11 Enterprise (90-day evaluation), 2 vCPU, 4 GB RAM, 64 GB disk, virtual TPM (Trusted Platform Module, which Windows 11 requires).
+- One network adapter on the **VLAN10-Admin** LAN segment, the same virtual switch as the firewall's LAN port.
+- Chose "install the OS later" to skip VMware Easy Install, then attached the Windows ISO.
+
+![CL01 hardware](images/09-cl01-hardware.png)
+
+### 2. Install Windows
+- At first-time setup, chose **Set up for work or school > Domain join instead** to create a local account (`labuser`) instead of a Microsoft account. The PC joins the lab domain later, once the domain controller exists.
+- Installed VMware Tools for display, mouse, and clean-shutdown drivers.
+
+![CL01 desktop](images/10-cl01-desktop.png)
+
+### 3. Rename and verify
+- Renamed the PC with `Rename-Computer -NewName CL01 -Restart`. It failed with "Access is denied" until PowerShell was run as Administrator, because of UAC (User Account Control).
+
+![Elevated PowerShell](images/12-cl01-rename-admin.png)
+
+- `ipconfig /all` confirms that pfSense is doing its job: CL01 leased `10.10.10.100` (the first address in the pool), and its gateway, DHCP server, and DNS server are all `10.10.10.1`.
+
+![CL01 ipconfig](images/13-cl01-renamed-ipconfig.png)
+
 ## Key concepts so far
 - **Segmentation:** separate zones limit how far a problem (like an infected laptop) can spread. The firewall decides what crosses between them.
 - **WAN vs. LAN:** WAN is the untrusted outside; LANs are internal zones.
 - **DHCP vs. static:** servers and network gear get fixed addresses, and clients get leased ones.
 - **Verify each layer before building on it:** a quick ping now rules out the WAN if something breaks later.
+- **DHCP process:** a client broadcasts a request on its segment, and the DHCP server on that segment leases it an address, gateway, and DNS server. A `169.254.x.x` (APIPA, Automatic Private IP Addressing) address means no DHCP server answered.
+- **Layers of NAT (Network Address Translation):** lab traffic is translated by pfSense, then by VMware's NAT network, then by the home router.
+- **Local vs. Microsoft vs. domain accounts:** businesses manage logins centrally through Active Directory instead of personal Microsoft accounts.
+- **Enterprise DNS:** the domain's DNS server answers internal names itself, forwards public names to outside resolvers, and holds SRV (service) records that let computers find the domain controller.
+- **Least privilege and UAC:** even an admin account runs programs with standard rights until it is explicitly elevated.
 
 ## Next steps
-- [ ] Windows 11 admin workstation (CL01) on the Admin LAN
+- [x] Windows 11 admin workstation (CL01) on the Admin LAN
 - [ ] pfSense web setup, remaining interfaces, firewall rules
 - [ ] Windows Server 2022 domain controller: AD DS, DNS, DHCP, Group Policy
 - [ ] Join CL01 to the domain
