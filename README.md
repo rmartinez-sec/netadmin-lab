@@ -2,7 +2,7 @@
 
 A self-built lab that mirrors the day-to-day duties of a municipal network administrator: firewall and network segmentation, Active Directory, DNS/DHCP, VPN, monitoring, vulnerability scanning, VoIP, and disaster recovery. Built on a single Windows 11 PC with VMware Workstation Pro.
 
-> Status: **Phase 1 in progress**: pfSense setup wizard complete; admin workstation online.
+> Status: **Phase 1 in progress**: VLAN interfaces assigned; admin workstation online.
 
 ## Lab goals
 
@@ -133,6 +133,37 @@ The dashboard confirms the settings took effect: name `fw01.corp.test`, signed i
 
 ![pfSense dashboard](images/18-pfsense-dashboard.png)
 
+## Phase 1: VLAN interfaces (Step 7)
+
+**Interfaces > Assignments** is where unused ports are added to pfSense. Assignment maps a port to a name; configuration (Enable, IP address, and so on) happens on each interface's own page. The four unused ports were added and matched to the earlier MAC notes:
+
+| Interface | Port (MAC) | Name | Address |
+| --- | --- | --- | --- |
+| OPT1 (Optional 1) | em2 (`00:0c:29:a6:93:30`) | USERS | 10.10.20.1/24 |
+| OPT2 | em3 (`00:0c:29:a6:93:3a`) | SERVERS | 10.10.30.1/24 |
+| OPT3 | em4 (`00:0c:29:a6:93:44`) | VOICE | 10.10.40.1/24 |
+| OPT4 | em5 (`00:0c:29:a6:93:4e`) | DMZ | 10.10.50.1/24 |
+
+![Unused ports added by MAC](images/19-pfsense-assign-ports.png)
+
+On each interface: **Enable**, IPv4 **Static IPv4**, IPv6 **None**, and **IPv4 Upstream gateway** left at **None**. Setting a gateway makes pfSense treat the interface as a WAN-type interface. These are inside networks, so they have no next hop.
+
+After Save, a banner said the changes must be applied. **Save** writes the settings; **Apply Changes** makes them active.
+
+![USERS interface configured](images/20-pfsense-users-interface.png)
+
+Renaming LAN to ADMIN failed with input errors because the DHCPv6 (DHCP for IPv6) Server and Router Advertisements services were still active on LAN, while its IPv6 type was already **None**. Disabled the DHCPv6 server under **Services > DHCPv6 Server** on LAN, set Router Advertisement mode to **Disabled**, and the rename then saved.
+
+![LAN rename blocked by IPv6 services](images/21-pfsense-lan-ipv6-error.png)
+
+![Interfaces renamed](images/22-pfsense-assignments-named.png)
+
+The dashboard Interfaces box shows all six links up at 1000baseT full-duplex: WAN `192.168.145.138`, ADMIN `10.10.10.1`, USERS `10.10.20.1`, SERVERS `10.10.30.1`, VOICE `10.10.40.1`, and DMZ `10.10.50.1`.
+
+![All six interfaces up](images/23-pfsense-interfaces-up.png)
+
+There is no DHCP server on the four new segments yet, so a client plugged into one of them would get an APIPA (`169.254.x.x`) address until DHCP is set up.
+
 ## Key concepts so far
 - **Segmentation:** separate zones limit how far a problem (like an infected laptop) can spread. The firewall decides what crosses between them.
 - **WAN vs. LAN:** WAN is the untrusted outside; LANs are internal zones.
@@ -148,11 +179,15 @@ The dashboard confirms the settings took effect: name `fw01.corp.test`, signed i
 - **Recursive vs. forwarding DNS:** a recursive resolver starts at the root servers and follows the chain itself; a forwarding resolver hands the query to another DNS server (like `1.1.1.1`) and caches the answer.
 - **NTP:** Network Time Protocol keeps clocks in sync. Logs depend on it, and Kerberos fails if clocks drift more than five minutes.
 - **RFC1918 and bogons:** RFC 1918 reserves private address space. Bogons are ranges that should not appear on the public internet. Both WAN blocks are meant for a firewall that faces the real internet; they can break a lab WAN that sits on a private network behind NAT.
+- **Interface assignment vs. configuration:** assignment maps a network port to a name (OPT1, USERS, and so on). Configuration is where that interface is enabled and given an IP address.
+- **Saved vs. applied:** Save writes the change; Apply Changes puts it into effect. Until you apply, the running firewall still uses the old settings.
+- **Upstream gateway and WAN-type interfaces:** setting an upstream gateway tells pfSense this interface has a next hop toward the internet, so it treats it as a WAN. Inside networks leave the gateway at None.
 
 ## Next steps
 - [x] Windows 11 admin workstation (CL01) on the Admin LAN
 - [x] pfSense web setup wizard
-- [ ] Assign the remaining four VLAN interfaces and DHCP
+- [x] Assign the remaining four VLAN interfaces
+- [ ] DHCP servers on USERS, SERVERS, VOICE, and DMZ (static `.2–.99`, pool above that)
 - [ ] Firewall rules
 - [ ] Windows Server 2022 domain controller: AD DS, DNS, DHCP, Group Policy
 - [ ] Join CL01 to the domain
