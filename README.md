@@ -2,7 +2,7 @@
 
 A self-built lab that mirrors the day-to-day duties of a municipal network administrator: firewall and network segmentation, Active Directory, DNS/DHCP, VPN, monitoring, vulnerability scanning, VoIP, and disaster recovery. Built on a single Windows 11 PC with VMware Workstation Pro.
 
-> Status: **Phase 1 in progress**: VLAN interfaces assigned; admin workstation online.
+> Status: **Phase 1 in progress**: DHCP enabled on all VLANs; admin workstation online.
 
 ## Lab goals
 
@@ -164,6 +164,31 @@ The dashboard Interfaces box shows all six links up at 1000baseT full-duplex: WA
 
 There is no DHCP server on the four new segments yet, so a client plugged into one of them would get an APIPA (`169.254.x.x`) address until DHCP is set up.
 
+## Phase 1: DHCP on the new VLANs
+
+Enabled a DHCP server on USERS, SERVERS, VOICE, and DMZ under **Services > DHCP Server**. Each pool is `10.10.X.100–10.10.X.150` (where X is 20, 30, 40, or 50), matching ADMIN. Addresses `.2–.99` stay reserved for static devices. DNS and gateway were left blank, so pfSense hands out its own interface address for both; DNS will point at DC01 later. pfSense filled in the subnet and available range from the interface configuration.
+
+![USERS DHCP pool](images/24-dhcp-users-pool.png)
+![SERVERS DHCP server](images/25-dhcp-servers.png)
+
+**Deny Unknown Clients** can be set to allow leases only for known MAC addresses, which is useful on a sensitive segment. It was left at **Allow all clients** for the lab.
+
+A banner noted that ISC (Internet Systems Consortium) DHCP has reached end-of-life and will be removed in a future pfSense version. **Kea** is the replacement backend. A switch is planned later; the pools stay the same either way.
+
+![ISC DHCP end-of-life banner](images/26-dhcp-isc-eol-banner.png)
+![DMZ DHCP server](images/27-dhcp-dmz.png)
+
+### Test
+The hypothesis before the test: CL01 would get a USERS lease, but a ping to the gateway would fail because the new interfaces have no firewall rules, and moving back to ADMIN would work.
+
+Moved CL01's VMware LAN segment to VLAN20-Users, then ran `ipconfig /release` and `ipconfig /renew`. CL01 received `10.10.20.100`, mask `255.255.255.0`, gateway `10.10.20.1`, and DNS suffix `corp.test`. A ping to `10.10.20.1` timed out with 100% loss. That is expected: pfSense default-denies traffic on a new interface until you add rules, but it automatically adds hidden allow rules for DHCP, so the lease still works. ADMIN can still reach the firewall because of the anti-lockout rule and the default "allow LAN to any" rule.
+
+![CL01 lease and failed ping on USERS](images/28-cl01-users-test.png)
+
+Moved CL01 back to VLAN10-Admin. It received `10.10.10.100` again, and pings to `10.10.10.1` replied with TTL (Time To Live) 64. FreeBSD and Linux default to 64; Windows defaults to 128. That difference is a common OS fingerprinting hint. Both predictions were correct.
+
+![CL01 back on ADMIN, ping replies](images/29-cl01-back-to-admin.png)
+
 ## Key concepts so far
 - **Segmentation:** separate zones limit how far a problem (like an infected laptop) can spread. The firewall decides what crosses between them.
 - **WAN vs. LAN:** WAN is the untrusted outside; LANs are internal zones.
@@ -182,13 +207,19 @@ There is no DHCP server on the four new segments yet, so a client plugged into o
 - **Interface assignment vs. configuration:** assignment maps a network port to a name (OPT1, USERS, and so on). Configuration is where that interface is enabled and given an IP address.
 - **Saved vs. applied:** Save writes the change; Apply Changes puts it into effect. Until you apply, the running firewall still uses the old settings.
 - **Upstream gateway and WAN-type interfaces:** setting an upstream gateway tells pfSense this interface has a next hop toward the internet, so it treats it as a WAN. Inside networks leave the gateway at None.
+- **Default deny (implicit deny):** a firewall drops traffic that no rule allows. New pfSense interfaces start this way, which is why the USERS ping failed.
+- **Anti-lockout rule:** pfSense automatically allows management access from the LAN (ADMIN) so you cannot lock yourself out of the web configurator.
+- **Hidden DHCP rules:** pfSense adds allow rules for DHCP on an interface with a DHCP server, even when no other traffic is permitted. That is why the lease succeeded while the ping failed.
+- **TTL as an OS hint:** Time To Live is a hop limit on a packet. Default starting values differ by OS (64 on FreeBSD and Linux, 128 on Windows), which is used in OS fingerprinting.
+- **DHCP release and renew:** `ipconfig /release` drops the current lease; `/renew` requests a new one. Useful after moving a client to a different network.
 
 ## Next steps
 - [x] Windows 11 admin workstation (CL01) on the Admin LAN
 - [x] pfSense web setup wizard
 - [x] Assign the remaining four VLAN interfaces
-- [ ] DHCP servers on USERS, SERVERS, VOICE, and DMZ (static `.2–.99`, pool above that)
-- [ ] Firewall rules
+- [x] DHCP servers on USERS, SERVERS, VOICE, and DMZ (static `.2–.99`, pool above that)
+- [ ] Firewall rules per VLAN
+- [ ] (Optional, later) Switch the DHCP backend from ISC DHCP to Kea
 - [ ] Windows Server 2022 domain controller: AD DS, DNS, DHCP, Group Policy
 - [ ] Join CL01 to the domain
 - [ ] Phase 2: WireGuard VPN, DMZ web server, Suricata IDS, Wazuh SIEM, Greenbone vulnerability scans
