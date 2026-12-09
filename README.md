@@ -2,7 +2,7 @@
 
 A self-built lab that mirrors the day-to-day duties of a municipal network administrator: firewall and network segmentation, Active Directory, DNS/DHCP, VPN, monitoring, vulnerability scanning, VoIP, and disaster recovery. Built on a single Windows 11 PC with VMware Workstation Pro.
 
-> Status: **Phase 1 in progress**: DHCP enabled on all VLANs; admin workstation online.
+> Status: **Phase 1 in progress**: Firewall rules built and tested on all VLANs; admin workstation online.
 
 ## Lab goals
 
@@ -189,6 +189,116 @@ Moved CL01 back to VLAN10-Admin. It received `10.10.10.100` again, and pings to 
 
 ![CL01 back on ADMIN, ping replies](images/29-cl01-back-to-admin.png)
 
+## Phase 1: Firewall rules for the USERS VLAN
+
+After DHCP was working, the next step was deciding what a staff PC on VLAN20-Users is allowed to reach. USERS can reach the internet (to browse, check email, and get updates), the Servers network, and the DMZ (demilitarized zone, the public-facing web server network). It must stay away from ADMIN (where everything is managed) and VOICE (the phone network).
+
+**How pfSense evaluates rules**
+- Rules are checked on the interface where traffic **enters** the firewall, from top to bottom. The **first match wins**, and later rules are not checked.
+- Traffic that matches no rule is dropped. This is called **default deny**, and it is why a new VLAN starts with no access.
+- **Block** drops traffic silently, so the client waits until it times out. **Reject** drops it too, but sends back a "refused" reply, which tells a scanner that something is there. Block was used here.
+- pfSense is **stateful**: it tracks each connection, so replies to traffic a client started are let back in automatically. NAT (Network Address Translation) hides the internal `10.10.x.x` addresses behind the firewall's WAN address. So Users get outbound internet, but nothing on the internet can start a connection inbound through WAN, which also has no allow rules.
+
+**Lesson learned: check the interface tab.** The first rule was accidentally created on the **WAN** tab. The **Interface** field on the Add page defaults to whichever tab you opened Add from. A rule on WAN only sees traffic coming in from the internet, so it would never match USERS traffic. It was fixed by editing the rule and changing **Interface** to USERS.
+
+![Rule accidentally created on the WAN tab](images/30-fw-rule-on-wan-mistake.png)
+![DNS rule moved to the USERS tab](images/31-fw-users-dns-rule.png)
+
+**Rules on USERS, top to bottom**
+
+| # | Action | Protocol | Source | Destination | Port | Description |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Pass | TCP/UDP | USERS subnets | USERS address | 53 (DNS) | Allow DNS to firewall |
+| 2 | Block | Any | USERS subnets | ADMIN subnets | * | Block Users to Admin |
+| 3 | Block | Any | USERS subnets | VOICE subnets | * | Block Users to Voice |
+| 4 | Block | Any | USERS subnets | This Firewall (self) | * | Block Users to firewall |
+| 5 | Pass | Any | USERS subnets | Any | * | Allow Users to everything else |
+
+- **Rule 1 (DNS):** allows name lookups to the firewall, which DHCP currently hands out as the DNS (Domain Name System) server. DNS mostly uses UDP (User Datagram Protocol), but falls back to TCP (Transmission Control Protocol) for large answers, so both are allowed.
+- **Rules 2 and 3:** keep user PCs, and any malware on them, off the admin and phone networks.
+- **Rule 4:** the firewall answers on *every* one of its addresses, so blocking ADMIN's `10.10.10.1` alone is not enough. **This Firewall (self)** covers all of them at once, including the web GUI (graphical user interface) at `https://10.10.20.1`.
+- **Rule 5:** anything that gets past the blocks is traffic Users are supposed to have (internet, Servers, DMZ). Without it, default deny would block all of it.
+
+**Why rule 1 must sit above rule 4:** rule 4 blocks everything to the firewall, including DNS to `10.10.20.1`. Because rule 1 comes first, a DNS query matches it and is passed before rule 4 is ever checked. If the order were reversed, Users would lose DNS.
+
+![All five USERS firewall rules](images/32-fw-users-all-rules.png)
+
+After saving, clicked **Apply Changes** to put the rules into effect.
+
+### Test
+Predictions before testing: DNS lookups and web browsing would work, and reaching ADMIN or the firewall's web page would fail.
+
+Moved CL01's VMware LAN segment to VLAN20-Users and ran `ipconfig /release` and `ipconfig /renew` to get a new lease: `10.10.20.100`.
+
+| Test | Result | Rule shown |
+| --- | --- | --- |
+| `nslookup google.com` | Returned Google's IP addresses | 1 (DNS pass) |
+| `https://www.google.com` in a browser | Loaded | 5 (allow the rest) |
+| `ping 10.10.10.1` | 4 × "Request timed out" (100% loss) | 2 (block ADMIN) |
+| `https://10.10.20.1` | `ERR_CONNECTION_TIMED_OUT` | 4 (block firewall) |
+
+- `nslookup google.com` asks the DNS server to look up a name. "Server: UnKnown" is harmless: nslookup tries to find a name for the DNS server `10.10.20.1`, and there is no reverse-lookup (PTR, pointer record) set up for it.
+- Both timeouts are the signature of **Block**: the packets are dropped with no reply.
+
+All four results matched the predictions.
+
+![CL01 tests on VLAN20-Users](images/33-fw-users-tests.png)
+
+Moved CL01 back to VLAN10-Admin to regain management access to pfSense.
+
+**Planned follow-up:** rule 5 currently allows all of the Servers network. Once DC01 (the domain controller) exists, USERS-to-Servers access will be narrowed to DC01's services only, following least privilege (giving only the access that is needed).
+
+## Phase 1: Firewall rules for SERVERS, VOICE, and DMZ
+
+**Key idea: each tab only controls traffic that *starts* on its VLAN.** pfSense checks the rules on the interface where traffic enters the firewall. What can reach *into* a VLAN is decided on the other VLANs' tabs. For example, the USERS rules block USERS from ADMIN and VOICE but allow Servers, so they already control what Users can do to Servers. The SERVERS tab only controls traffic the servers start themselves.
+
+### SERVERS: one rule
+Servers need wide outbound reach. The vulnerability scanner scans every subnet, Zabbix (a monitoring tool) monitors every device, and all servers need updates. So SERVERS gets a single pass rule:
+
+| Action | Protocol | Source | Destination | Description |
+| --- | --- | --- | --- | --- |
+| Pass | Any | SERVERS subnets | Any | Allow Servers outbound |
+
+![SERVERS outbound rule](images/34-fw-servers-rule.png)
+
+### VOICE and DMZ: seven rules each
+Both use the same layout as USERS: a DNS exception at the top, blocks for every internal network and the firewall, then a pass for everything else.
+
+| # | Action | Protocol | Source | VOICE destination | DMZ destination |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Pass | TCP/UDP | Own subnets | VOICE address, port 53 (DNS) | DMZ address, port 53 (DNS) |
+| 2 | Block | Any | Own subnets | ADMIN subnets | ADMIN subnets |
+| 3 | Block | Any | Own subnets | USERS subnets | USERS subnets |
+| 4 | Block | Any | Own subnets | SERVERS subnets | SERVERS subnets |
+| 5 | Block | Any | Own subnets | DMZ subnets | VOICE subnets |
+| 6 | Block | Any | Own subnets | This Firewall (self) | This Firewall (self) |
+| 7 | Pass | Any | Own subnets | Any | Any |
+
+- **VOICE:** phones and FreePBX (the phone system server) need DNS and internet for updates, but they have no reason to reach other internal networks. Blocking them from the other internal networks keeps the phone network separate from PCs and servers.
+- **DMZ:** the DMZ faces the internet and is the most likely place to be compromised first. Blocking it from every internal network stops **lateral movement**, where an attacker hops from a hacked machine to others.
+- **Planned Phase 2 exception:** DMZ hosts will need to send logs to Wazuh (the security information and event management, or SIEM, server) on TCP 1514/1515. That pass rule will go above the block rules so it is matched first.
+
+![VOICE firewall rules](images/35-fw-voice-rules.png)
+![DMZ firewall rules](images/36-fw-dmz-rules.png)
+
+**Lesson learned: check descriptions after copying a rule.** A rule copied from USERS to VOICE kept its old description, "Block Users to Admin". It was corrected. Descriptions show up in firewall logs, so a wrong one can mislead troubleshooting.
+
+### DMZ test
+Moved CL01 to VLAN50-DMZ. `ipconfig /release` showed "An address has not yet been associated with the network endpoint." This was harmless: the adapter had no lease yet after switching segments. `ipconfig /renew` got `10.10.50.100`.
+
+| Test | Result | Rule shown |
+| --- | --- | --- |
+| `nslookup google.com` | Returned Google's IP addresses | 1 (DNS pass) |
+| `https://www.google.com` in a browser | Loaded | 7 (allow the rest) |
+| `ping 10.10.10.1` | 100% loss | 2 (block ADMIN) |
+| `ping 10.10.20.1` (no screenshot) | 100% loss | 3 (block USERS) |
+
+**Why the ping to `10.10.20.1` was stopped by "Block DMZ to Users":** `10.10.20.1` is one of the firewall's own addresses, but it is also inside the USERS subnet `10.10.20.0/24`. Rule 3 (destination USERS subnets) sits above rule 6 (destination This Firewall (self)), so it matches first.
+
+![CL01 tests on VLAN50-DMZ](images/37-cl01-dmz-test.png)
+
+CL01 was then returned to VLAN10-Admin and got `10.10.10.100` again.
+
 ## Key concepts so far
 - **Segmentation:** separate zones limit how far a problem (like an infected laptop) can spread. The firewall decides what crosses between them.
 - **WAN vs. LAN:** WAN is the untrusted outside; LANs are internal zones.
@@ -218,9 +328,11 @@ Moved CL01 back to VLAN10-Admin. It received `10.10.10.100` again, and pings to 
 - [x] pfSense web setup wizard
 - [x] Assign the remaining four VLAN interfaces
 - [x] DHCP servers on USERS, SERVERS, VOICE, and DMZ (static `.2–.99`, pool above that)
-- [ ] Firewall rules per VLAN
+- [x] Firewall rules for the USERS VLAN
+- [x] Firewall rules for SERVERS, VOICE, and DMZ
 - [ ] (Optional, later) Switch the DHCP backend from ISC DHCP to Kea
 - [ ] Windows Server 2022 domain controller: AD DS, DNS, DHCP, Group Policy
+- [ ] Phase 2 rule exceptions (Wazuh agents 1514/1515, DMZ web 80/443 only, narrow Users to DC01)
 - [ ] Join CL01 to the domain
 - [ ] Phase 2: WireGuard VPN, DMZ web server, Suricata IDS, Wazuh SIEM, Greenbone vulnerability scans
 - [ ] Phase 3: FreePBX VoIP, Zabbix monitoring, disaster-recovery test
